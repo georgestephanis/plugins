@@ -76,3 +76,6 @@
 [submodule "react"]
 	path = react
 	url = https://github.com/pento/react
+[submodule "grounded-chat"]
+	path = grounded-chat
+	url = https://github.com/georgestephanis/grounded-chat
