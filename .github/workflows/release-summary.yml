@@ -113,6 +113,38 @@ jobs:
           fi
           echo "plugin=$SLUG version=$VERSION tag=$TAG prev_tag=${PREV_TAG:-(none)}"
 
+          # --- Where this plugin's history lives ---
+          # A direct-directory plugin's commits and PRs are in this repo. A submodule
+          # plugin's are upstream: here there is only a pointer, and checkout leaves
+          # its directory empty. Read those from upstream, between the commits that
+          # the two release tags point at.
+          SRC_DIR="."
+          SRC_PATH="$SLUG/"
+          SRC_REPO="$REPO"
+          PR_PREFIX=""
+          if [ -n "$PREV_TAG" ] && git rev-parse -q --verify "refs/tags/$PREV_TAG" > /dev/null; then
+            RANGE="$PREV_TAG..HEAD"
+          else
+            RANGE="HEAD"
+          fi
+          if SUB_URL=$(git config -f .gitmodules --get "submodule.$SLUG.url"); then
+            NEW_SHA=$(git rev-parse -q --verify "refs/tags/$TAG:$SLUG" || git rev-parse "HEAD:$SLUG")
+            if git submodule update --init "$SLUG" && git -C "$SLUG" checkout -q --detach "$NEW_SHA"; then
+              SRC_DIR="$SLUG"
+              SRC_PATH="."
+              SRC_REPO=$(echo "$SUB_URL" | sed 's|https://github.com/||;s|\.git$||')
+              PR_PREFIX="$SRC_REPO"
+              RANGE="$NEW_SHA"
+              OLD_SHA=$(git rev-parse -q --verify "refs/tags/$PREV_TAG:$SLUG" || true)
+              if [ -n "$OLD_SHA" ] && git -C "$SLUG" cat-file -e "$OLD_SHA" 2>/dev/null; then
+                RANGE="$OLD_SHA..$NEW_SHA"
+              fi
+            else
+              echo "::warning::Could not check out the $SLUG submodule — its changelog and PRs will be missing."
+            fi
+          fi
+          echo "history: $SRC_REPO $RANGE"
+
           # --- Changelog from the plugin's readme (the source of truth) ---
           # Re-extract rather than reading the live release body, so re-runs are
           # idempotent and don't nest the previously-composed notes inside a new
@@ -125,13 +157,8 @@ jobs:
             CHANGELOG=$(python3 scripts/extract-changelog.py "$README" "$VERSION" || true)
           fi
 
-          # --- Commits scoped to this plugin's directory since the previous tag ---
-          if [ -n "$PREV_TAG" ] && git rev-parse -q --verify "refs/tags/$PREV_TAG" > /dev/null; then
-            RANGE="$PREV_TAG..HEAD"
-          else
-            RANGE="HEAD"
-          fi
-          COMMITS=$(git log "$RANGE" --no-merges --pretty=format:'- %s' -- "$SLUG/" | head -100 || true)
+          # --- Commits to this plugin since the previous tag ---
+          COMMITS=$(git -C "$SRC_DIR" log "$RANGE" --no-merges --pretty=format:'- %s' -- "$SRC_PATH" | head -100 || true)
 
           # --- Pull requests that actually touched this plugin's directory ---
           # GitHub's generate-notes lists every PR in the tag window, which in a
@@ -140,17 +167,17 @@ jobs:
           # this repo's merge style; direct-to-main commits resolve to none), then
           # render a deduped list. The cap bounds API calls on a first release.
           PR_NUMS=$(
-            git log "$RANGE" --no-merges --format='%H' -- "$SLUG/" \
+            git -C "$SRC_DIR" log "$RANGE" --no-merges --format='%H' -- "$SRC_PATH" \
               | head -500 \
               | while read -r sha; do
-                  gh api "repos/$REPO/commits/$sha/pulls" --jq '.[].number' 2>/dev/null || true
+                  gh api "repos/$SRC_REPO/commits/$sha/pulls" --jq '.[].number' 2>/dev/null || true
                 done \
               | sort -un
           )
           PR_NOTES=""
           for n in $PR_NUMS; do
-            line=$(gh pr view "$n" --repo "$REPO" --json number,title,author,url \
-              --jq '"- #\(.number) \(.title) — @\(.author.login) (\(.url))"' 2>/dev/null) || continue
+            line=$(gh pr view "$n" --repo "$SRC_REPO" --json number,title,author,url \
+              --jq '"- '"$PR_PREFIX"'#\(.number) \(.title) — @\(.author.login) (\(.url))"' 2>/dev/null) || continue
             PR_NOTES="${PR_NOTES}${line}"$'\n'
           done
           PR_NOTES="${PR_NOTES%$'\n'}"
