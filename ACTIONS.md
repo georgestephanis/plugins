@@ -39,13 +39,14 @@ monorepo — uniformly for both direct and submodule plugins:
 3. Sets the release notes from the plugin's `readme.txt` (or `README.md`) `== Changelog ==` block
    for that version, via `scripts/extract-changelog.py`.
 4. Triggers the `summarize` job (`release-summary.yml`), which gathers the commits scoped to the
-   plugin's directory plus GitHub's auto-generated PR list, asks the LLM for a short overview, and
+   plugin's directory plus the pull requests they came from, asks the LLM for a short overview, and
    rewrites the body as **Summary → Changelog → Pull requests**. This step is best-effort: if the
    LLM is unreachable the release simply keeps its Changelog + Pull-request sections.
 
-For **submodule plugins** the tag/release live in the monorepo and point at the monorepo commit, so
-the per-directory commit log shows only submodule-pointer bumps — those summaries lean on the PR
-list and changelog rather than file-level history.
+For **submodule plugins** the tag/release live in the monorepo and point at the monorepo commit, whose
+own log shows only submodule-pointer bumps. So `release-summary.yml` checks out the submodule and reads
+the changelog, commits and pull requests from the upstream repo, between the commits the previous and
+new release tags point at. If that checkout fails, the job warns and carries on without them.
 
 ### `package.json` requirement for `plugin-zip`
 
